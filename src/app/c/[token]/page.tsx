@@ -1,5 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { getCaseByToken } from "@/lib/repo";
+import { requireCandidate } from "@/lib/auth";
 import { CHECK_CANDIDATE_TEXT, CHECK_LABEL, type CheckType } from "@/lib/domain";
 import { giveConsent, declineConsent } from "@/app/actions";
 import { btn } from "@/components/ui";
@@ -8,6 +9,7 @@ export default async function ConsentPage({ params }: PageProps<"/c/[token]">) {
   const { token } = await params;
   const d = getCaseByToken(token);
   if (!d) notFound();
+  await requireCandidate(d.candidate.id, `/c/${token}`);
   const { case: c } = d;
   if (c.status === "collecting") redirect(`/c/${token}/details`);
   if (!["awaiting_consent", "declined"].includes(c.status)) redirect(`/c/${token}/done`);
@@ -24,10 +26,15 @@ export default async function ConsentPage({ params }: PageProps<"/c/[token]">) {
   }
 
   const checks = JSON.parse(c.checks) as CheckType[];
+  const self = d.org_name === "VerifyHire";
   return (
     <div className="mt-8">
-      <h1 className="text-2xl font-bold leading-tight">{d.org_name} wants to verify your profile</h1>
-      <p className="mt-2 text-sm text-muted">For the role {c.role}. Nothing is shared until you agree.</p>
+      <h1 className="text-2xl font-bold leading-tight">
+        {self ? "Build your verified passport" : `${d.org_name} wants to verify your profile`}
+      </h1>
+      <p className="mt-2 text-sm text-muted">
+        {self ? "You run these checks for yourself. Results go on your passport, which only you control." : `For the role ${c.role}. Nothing is shared until you agree.`}
+      </p>
 
       <section className="mt-6 rounded-xl border border-line p-4">
         <h2 className="text-sm font-semibold">What they will check</h2>

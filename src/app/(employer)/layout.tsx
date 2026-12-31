@@ -11,9 +11,9 @@ export default async function EmployerLayout({ children }: LayoutProps<"/">) {
         <Logo light />
         <NavLinks />
         <div className="mt-auto space-y-3 border-t border-navy-2 pt-4 text-sm text-slate-300">
-          <div>
+          <a href="/billing" className="block text-slate-300 no-underline hover:text-white">
             Credits left <span className="ml-1 font-semibold text-white">{user.credits}</span>
-          </div>
+          </a>
           <div className="text-slate-400">
             {user.name} · {user.org_name}
           </div>

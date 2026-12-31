@@ -6,7 +6,7 @@ import { createCase } from "@/app/actions";
 import { CHECK_LABEL, PACKAGES } from "@/lib/domain";
 import { btn, input, label } from "@/components/ui";
 
-export function NewCaseForm() {
+export function NewCaseForm({ jobs, prefill }: { jobs: { id: number; title: string }[]; prefill: { name: string; email: string; role: string } }) {
   const [state, action, pending] = useActionState(createCase, undefined);
   const [pkg, setPkg] = useState(PACKAGES[0].id);
   const chosen = PACKAGES.find((p) => p.id === pkg)!;
@@ -15,11 +15,11 @@ export function NewCaseForm() {
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
           <label htmlFor="name" className={label}>Candidate name</label>
-          <input id="name" name="name" required className={input} autoComplete="off" />
+          <input id="name" name="name" required defaultValue={prefill.name} className={input} autoComplete="off" />
         </div>
         <div>
           <label htmlFor="email" className={label}>Candidate email</label>
-          <input id="email" name="email" type="email" required className={input} autoComplete="off" />
+          <input id="email" name="email" type="email" required defaultValue={prefill.email} className={input} autoComplete="off" />
         </div>
         <div>
           <label htmlFor="phone" className={label}>Mobile (optional)</label>
@@ -27,7 +27,7 @@ export function NewCaseForm() {
         </div>
         <div>
           <label htmlFor="role" className={label}>Role they applied for</label>
-          <input id="role" name="role" required className={input} />
+          <input id="role" name="role" required defaultValue={prefill.role} className={input} />
         </div>
       </div>
 
@@ -64,6 +64,17 @@ export function NewCaseForm() {
         </div>
       </div>
 
+      {jobs.length > 0 && (
+        <div>
+          <label htmlFor="jobId" className={label}>Link to a job (optional)</label>
+          <select id="jobId" name="jobId" defaultValue="" className={input}>
+            <option value="">None</option>
+            {jobs.map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
+          </select>
+        </div>
+      )}
+
+      <p className="text-xs text-muted">We email the candidate a private link. They confirm it&apos;s them with a code, then review and agree.</p>
       {state?.error && <p role="alert" className="text-sm text-danger">{state.error}</p>}
       <button type="submit" disabled={pending} className={btn.primary}>
         {pending ? "Sending…" : "Send consent request"}

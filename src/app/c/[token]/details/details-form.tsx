@@ -3,9 +3,14 @@
 import { keepFormOnSubmit } from "@/components/use-keep-form";
 import { useActionState, useState } from "react";
 import { submitDetails } from "@/app/actions";
+import { DOC_LABEL, DOCS_FOR_CHECK, type CheckType } from "@/lib/domain";
 import { btn, input, label } from "@/components/ui";
 
-export function DetailsForm({ token, needsEmployment, needsEducation }: { token: string; needsEmployment: boolean; needsEducation: boolean }) {
+export function DetailsForm({ token, checks }: { token: string; checks: CheckType[] }) {
+  const needsEmployment = checks.includes("employment");
+  const needsEducation = checks.includes("education");
+  const needsAddress = checks.includes("address");
+  const uploads = checks.flatMap((k) => DOCS_FOR_CHECK[k] ?? []);
   const [state, action, pending] = useActionState(submitDetails.bind(null, token), undefined);
   const [rows, setRows] = useState(needsEmployment ? 2 : 0);
   return (
@@ -63,17 +68,50 @@ export function DetailsForm({ token, needsEmployment, needsEducation }: { token:
         </fieldset>
       )}
 
-      {!needsEmployment && !needsEducation && (
+      {needsAddress && (
+        <fieldset className="space-y-3">
+          <legend className="text-sm font-semibold">Current address</legend>
+          <div>
+            <label htmlFor="addr_line" className={label}>House, street, area, city</label>
+            <textarea id="addr_line" name="addr_line" required rows={2} autoComplete="street-address" className={`${input} py-2`} />
+          </div>
+          <div>
+            <label htmlFor="addr_pin" className={label}>PIN code</label>
+            <input id="addr_pin" name="addr_pin" required inputMode="numeric" pattern="[1-9][0-9]{5}" maxLength={6} autoComplete="postal-code" className={input} />
+          </div>
+        </fieldset>
+      )}
+
+      {uploads.length > 0 && (
+        <fieldset className="space-y-4">
+          <legend className="text-sm font-semibold">Documents</legend>
+          <p className="text-xs text-muted">JPG, PNG, WebP or PDF, up to 5 MB each. On a phone you can take a photo.</p>
+          {uploads.map((u) => (
+            <div key={u.kind}>
+              <label htmlFor={`doc_${u.kind}`} className={label}>
+                {DOC_LABEL[u.kind]}{u.required ? "" : " (optional)"}
+              </label>
+              <input
+                id={`doc_${u.kind}`}
+                name={`doc_${u.kind}`}
+                type="file"
+                required={u.required}
+                accept="image/jpeg,image/png,image/webp,application/pdf"
+                capture={u.kind === "selfie" ? "user" : undefined}
+                className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-lg file:border file:border-line file:bg-white file:px-4 file:font-semibold file:text-ink hover:file:bg-canvas"
+              />
+            </div>
+          ))}
+        </fieldset>
+      )}
+
+      {!needsEmployment && !needsEducation && !needsAddress && uploads.length === 0 && (
         <p className="text-sm text-muted">No extra details are needed for these checks. Submit to start.</p>
       )}
 
-      <p className="rounded-lg bg-canvas p-3 text-xs text-muted">
-        ID selfie and document upload come in the next release. In this version identity, document and address checks are simulated.
-      </p>
-
       {state?.error && <p role="alert" className="text-sm text-danger">{state.error}</p>}
       <button type="submit" disabled={pending} className={`${btn.primary} w-full`}>
-        {pending ? "Submitting…" : "Submit and start checks"}
+        {pending ? "Uploading and submitting…" : "Submit and start checks"}
       </button>
     </form>
   );

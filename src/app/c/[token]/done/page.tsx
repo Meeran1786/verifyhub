@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCaseByToken } from "@/lib/repo";
-import { CHECK_LABEL, CHECK_STATUS_LABEL } from "@/lib/domain";
+import { requireCandidate } from "@/lib/auth";
+import { CHECK_LABEL, CHECK_STATUS_LABEL, DOC_SHORT } from "@/lib/domain";
 import { withdrawConsent } from "@/app/actions";
 import { btn, StatusIcon } from "@/components/ui";
 import { ExplainForm } from "@/components/explain-form";
@@ -10,6 +11,7 @@ export default async function DonePage({ params }: PageProps<"/c/[token]/done">)
   const { token } = await params;
   const d = getCaseByToken(token);
   if (!d) notFound();
+  await requireCandidate(d.candidate.id, `/c/${token}/done`);
   const { case: c } = d;
   if (c.status === "awaiting_consent" || c.status === "declined") redirect(`/c/${token}`);
   if (c.status === "collecting") redirect(`/c/${token}/details`);
@@ -38,6 +40,18 @@ export default async function DonePage({ params }: PageProps<"/c/[token]/done">)
           </li>
         ))}
       </ul>
+
+      {d.documents.length > 0 && (
+        <section className="rounded-xl border border-line p-4">
+          <h2 className="text-sm font-semibold">What you uploaded</h2>
+          <ul className="mt-2 space-y-1 text-sm">
+            {d.documents.map((f) => (
+              <li key={f.id}><a href={`/files/${f.id}`} target="_blank" rel="noreferrer">{DOC_SHORT[f.kind]}</a> <span className="text-muted">· {f.filename}</span></li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-muted">Deleted {c.retention_days} days after the case closes.</p>
+        </section>
+      )}
 
       {waiting.map((e) => (
         <section key={e.id} className="rounded-xl border border-amber bg-amber-soft/40 p-4">

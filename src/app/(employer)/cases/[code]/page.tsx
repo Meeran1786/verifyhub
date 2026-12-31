@@ -3,8 +3,9 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { getCaseForOrg } from "@/lib/repo";
 import {
-  CASE_STATUS_LABEL, CHECK_LABEL, CHECK_STATUS_LABEL, DECISION_LABEL, formatDay, initials,
+  CASE_STATUS_LABEL, CHECK_LABEL, CHECK_STATUS_LABEL, DECISION_LABEL, DOC_SHORT, formatDay, initials,
 } from "@/lib/domain";
+import { resendConsent } from "@/app/actions";
 import { currentMonth, detectOverlaps } from "@/lib/engine";
 import { Avatar, btn, Card, Pill, StatusIcon } from "@/components/ui";
 import { EmploymentTimeline } from "@/components/timeline";
@@ -44,9 +45,9 @@ export default async function CasePage({ params, searchParams }: PageProps<"/cas
 
       {sent && c.status === "awaiting_consent" && (
         <div role="status" className="rounded-xl border border-teal bg-teal-soft p-4 text-sm">
-          <p className="font-semibold">Request created for {candidate.name}.</p>
+          <p className="font-semibold">Request emailed to {candidate.name} ({candidate.email}).</p>
           <p className="mt-1 text-muted">
-            Email and SMS sending isn&apos;t connected yet in this release, so share the consent link with the candidate yourself.
+            They confirm it&apos;s them with a code sent to the same email, then review and agree. You can also share the link yourself.
           </p>
           <div className="mt-3"><CopyLink path={consentUrl} /></div>
         </div>
@@ -81,7 +82,10 @@ export default async function CasePage({ params, searchParams }: PageProps<"/cas
       {c.status === "awaiting_consent" && !sent && (
         <Card className="text-sm">
           <p>Waiting for {candidate.name.split(" ")[0]} to review and accept the request.</p>
-          <div className="mt-3"><CopyLink path={consentUrl} /></div>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <CopyLink path={consentUrl} />
+            <form action={resendConsent.bind(null, c.code)}><button className={btn.ghost}>Email a reminder</button></form>
+          </div>
         </Card>
       )}
 
@@ -157,6 +161,29 @@ export default async function CasePage({ params, searchParams }: PageProps<"/cas
           </Card>
         </div>
       </div>
+
+      {(d.documents.length > 0 || c.address_line || c.purged_at) && (
+        <Card>
+          <h2 className="font-semibold">Documents and address</h2>
+          {c.purged_at ? (
+            <p className="mt-2 text-sm text-muted">Personal data was deleted on {formatDay(c.purged_at)} after the {c.retention_days}-day retention period. Results and the audit trail are kept.</p>
+          ) : (
+            <>
+              {c.address_line && <p className="mt-2 text-sm"><span className="text-muted">Current address: </span>{c.address_line}, PIN {c.address_pin}</p>}
+              <ul className="mt-2 flex flex-wrap gap-2 text-sm">
+                {d.documents.map((f) => (
+                  <li key={f.id}>
+                    <a href={`/files/${f.id}`} target="_blank" rel="noreferrer" className={`${btn.secondary} no-underline hover:text-ink`}>
+                      {DOC_SHORT[f.kind]} <span className="font-normal text-muted">{Math.max(1, Math.round(f.size / 1024))} KB</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-muted">Files are deleted {c.retention_days} days after the case closes.</p>
+            </>
+          )}
+        </Card>
+      )}
 
       {c.decision_note && (
         <Card className="text-sm">

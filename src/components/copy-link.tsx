@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { btn } from "./ui";
 
 export function CopyLink({ path }: { path: string }) {
   const [copied, setCopied] = useState(false);
-  const url = typeof window === "undefined" ? path : `${window.location.origin}${path}`;
+  // The full address is only known in the browser; the server renders the path.
+  const origin = useSyncExternalStore(() => () => {}, () => window.location.origin, () => "");
+  const url = `${origin}${path}`;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <code className="max-w-full truncate rounded-md bg-white px-2 py-1 text-xs">{url}</code>
