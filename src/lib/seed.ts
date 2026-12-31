@@ -88,11 +88,62 @@ export function seed(db: DatabaseSync) {
     audit(c2, "2026-12-27T06:00:00Z", "Priya S.", "Request sent by Priya S.");
 
     // Opted-in profiles for the talent pool (Phase 2 preview).
-    cand("Kavya Iyer", "kavya@example.com", "Backend Engineer", "Bengaluru", 7, "Java, Spring Boot, AWS", 15, "active", 1, "2026-11-30T10:00:00Z", ["identity", "employment", "education"]);
-    cand("Rohit Deshmukh", "rohit@example.com", "Senior Java Developer", "Pune", 6, "Java, Kafka, Microservices", 0, "active", 1, "2026-12-02T10:00:00Z", ["identity", "employment"]);
-    cand("Imran Shaikh", "imran@example.com", "Tech Lead", "Bengaluru", 9, "Java, AWS, Team of 8", 30, "open", 1, "2026-12-05T10:00:00Z", ["identity", "employment", "education"]);
+    const kavya = cand("Kavya Iyer", "kavya@example.com", "Backend Engineer", "Bengaluru", 7, "Java, Spring Boot, AWS", 15, "active", 1, "2026-11-30T10:00:00Z", ["identity", "employment", "education"]);
+    const rohit = cand("Rohit Deshmukh", "rohit@example.com", "Senior Java Developer", "Pune", 6, "Java, Kafka, Microservices", 0, "active", 1, "2026-12-02T10:00:00Z", ["identity", "employment"]);
+    const imran = cand("Imran Shaikh", "imran@example.com", "Tech Lead", "Bengaluru", 9, "Java, AWS, Team of 8", 30, "open", 1, "2026-12-05T10:00:00Z", ["identity", "employment", "education"]);
     cand("Neha Kulkarni", "neha@example.com", "Cloud Backend Engineer", "Pune", 5, "Spring Boot, AWS Lambda, Remote", 30, "open", 1, "2026-12-10T10:00:00Z", ["identity", "employment", "address"]);
     cand("Vikram Singh", "vikram@example.com", "Frontend Engineer", "Delhi NCR", 3, "React, TypeScript", 45, "active", 1, "2026-12-12T10:00:00Z", ["identity", "education"]);
+
+    // Credits ledger, team, jobs and the hiring pipeline.
+    run("INSERT INTO credit_ledger (org_id, delta, reason, ref, at) VALUES (?, ?, ?, ?, ?)", acme, 50, "Bought 50 credits", "VH-INV-00001", "2026-12-01T09:00:00Z");
+    run("INSERT INTO credit_ledger (org_id, delta, reason, ref, at) VALUES (?, ?, ?, ?, ?)", acme, -1, "Verification VH-1042 (Standard IT)", "VH-1042", "2026-12-23T11:00:00Z");
+    run("INSERT INTO credit_ledger (org_id, delta, reason, ref, at) VALUES (?, ?, ?, ?, ?)", acme, -1, "Verification VH-1043 (Basic)", "VH-1043", "2026-12-27T06:00:00Z");
+    run("INSERT INTO credit_ledger (org_id, delta, reason, at) VALUES (?, ?, ?, ?)", lumen, 10, "Opening balance", "2026-12-01T09:00:00Z");
+    run("INSERT INTO invoices (number, org_id, kind, description, amount_paise, gst_paise, total_paise, status, credits, at, paid_at, payment_ref) VALUES (?, ?, 'credits', ?, ?, ?, ?, 'paid', ?, ?, ?, ?)",
+      "VH-INV-00001", acme, "Team pack: 50 verification credits", 2245000, 404100, 2649100, 50, "2026-12-01T09:00:00Z", "2026-12-01T09:00:00Z", "test_seed");
+    run("INSERT INTO users (org_id, name, email, password_hash, role) VALUES (?, ?, ?, ?, 'recruiter')", acme, "Dev R.", "dev@acme.example", hashPassword(demoPassword));
+
+    const jobId = run(
+      `INSERT INTO jobs (org_id, title, location, skills, min_years, max_years, salary_band, description, status, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+      acme, "Backend Lead", "Bengaluru (hybrid)", "Java, Spring Boot, AWS", 6, 12, "₹35–45 LPA",
+      "Lead a team of five building our payments platform.", priya, "2026-12-20T09:00:00Z",
+    );
+    const req = (candidate: number, status: string, at: string, responded: string | null) =>
+      run("INSERT INTO pool_requests (candidate_id, org_id, user_id, kind, status, at, job_id, responded_at) VALUES (?, ?, ?, 'request', ?, ?, ?, ?)",
+        candidate, acme, priya, status, at, jobId, responded);
+    const app = (candidate: number, stage: string, at: string, note: string | null = null) =>
+      run("INSERT INTO applications (job_id, candidate_id, stage, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", jobId, candidate, stage, note, at, at);
+    req(imran, "accepted", "2026-12-21T10:00:00Z", "2026-12-21T15:00:00Z");
+    app(imran, "interview", "2026-12-22T10:00:00Z", "Round 2 with the CTO on Friday");
+    run("INSERT INTO profile_views (candidate_id, org_id, level, at) VALUES (?, ?, 'full', ?)", imran, acme, "2026-12-21T15:00:00Z");
+    req(rohit, "pending", "2026-12-28T10:00:00Z", null);
+    app(rohit, "requested", "2026-12-28T10:00:00Z");
+    run("INSERT INTO pool_requests (candidate_id, org_id, user_id, kind, status, at, job_id) VALUES (?, ?, ?, 'shortlist', 'saved', ?, ?)", kavya, acme, priya, "2026-12-28T11:00:00Z", jobId);
+    app(kavya, "shortlisted", "2026-12-28T11:00:00Z");
+    run("INSERT INTO credit_ledger (org_id, delta, reason, ref, at) VALUES (?, ?, ?, ?, ?)", acme, -1, "Profile request (held until the candidate answers)", "REQ-1", "2026-12-21T10:00:00Z");
+    run("INSERT INTO credit_ledger (org_id, delta, reason, ref, at) VALUES (?, ?, ?, ?, ?)", acme, -1, "Profile request (held until the candidate answers)", "REQ-2", "2026-12-28T10:00:00Z");
+
+    // A frontline onboarding batch.
+    const batch = run("INSERT INTO batches (org_id, name, role, location, package, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      acme, "Delivery partners, December", "Delivery partner", "Pune", "Frontline", priya, "2026-12-29T08:00:00Z");
+    const worker = (name: string, email: string, code: string, status: string, consentAt: string | null, checks: [string, string][]) => {
+      const w = cand(name, email, "Delivery Partner", "Pune", 2, "Two-wheeler, Hindi, Marathi", 0, "active", 0, status === "ready" ? "2026-12-30T10:00:00Z" : null,
+        status === "ready" ? ["identity", "address"] : []);
+      const c = run(
+        `INSERT INTO cases (code, org_id, candidate_id, created_by, role, package, checks, purpose, retention_days, consent_token, status, consent_at, created_at, batch_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        code, acme, w, priya, "Delivery partner", "Frontline", JSON.stringify(["identity", "address"]), "Onboarding verification", 180,
+        token(), status, consentAt, "2026-12-29T08:00:00Z", batch,
+      );
+      for (const [t, st] of checks) check(c, t, st, st === "verified" ? (t === "identity" ? "Face match + ID document" : "Current address confirmed (PIN 411014)") : "", "2026-12-30T10:00:00Z");
+      audit(c, "2026-12-29T08:00:00Z", "Priya S.", "Request sent by Priya S.");
+      run("INSERT INTO credit_ledger (org_id, delta, reason, ref, at) VALUES (?, ?, ?, ?, ?)", acme, -1, `Verification ${code} (Frontline)`, code, "2026-12-29T08:00:00Z");
+    };
+    worker("Ravi Patil", "ravi.patil@example.com", "VH-1044", "ready", "2026-12-29T09:10:00Z", [["identity", "verified"], ["address", "verified"]]);
+    worker("Anita Jadhav", "anita.j@example.com", "VH-1045", "collecting", "2026-12-29T12:00:00Z", [["identity", "pending"], ["address", "pending"]]);
+    worker("Suresh Gaikwad", "suresh.g@example.com", "VH-1046", "awaiting_consent", null, [["identity", "pending"], ["address", "pending"]]);
+    db.prepare("UPDATE orgs SET credits = 43 WHERE id = ?").run(acme);
 
     db.exec("COMMIT");
   } catch (e) {

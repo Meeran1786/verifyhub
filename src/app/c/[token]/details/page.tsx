@@ -1,5 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { getCaseByToken } from "@/lib/repo";
+import { requireCandidate } from "@/lib/auth";
 import type { CheckType } from "@/lib/domain";
 import { DetailsForm } from "./details-form";
 
@@ -7,6 +8,7 @@ export default async function DetailsPage({ params }: PageProps<"/c/[token]/deta
   const { token } = await params;
   const d = getCaseByToken(token);
   if (!d) notFound();
+  await requireCandidate(d.candidate.id, `/c/${token}/details`);
   if (d.case.status === "awaiting_consent" || d.case.status === "declined") redirect(`/c/${token}`);
   if (d.case.status !== "collecting") redirect(`/c/${token}/done`);
   const checks = JSON.parse(d.case.checks) as CheckType[];
@@ -17,7 +19,7 @@ export default async function DetailsPage({ params }: PageProps<"/c/[token]/deta
       <p className="mt-2 text-sm text-muted">
         {d.org_name} will only see what is checked. If something doesn&apos;t match, you&apos;ll be asked to explain before anyone decides.
       </p>
-      <DetailsForm token={token} needsEmployment={checks.includes("employment")} needsEducation={checks.includes("education")} />
+      <DetailsForm token={token} checks={checks} />
     </div>
   );
 }

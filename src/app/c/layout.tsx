@@ -1,7 +1,7 @@
 import { Logo } from "@/components/ui";
 
-// Candidate pages: phone-first, no sign-in. Access is by the private link
-// the employer shares. (Production: add an OTP to the candidate's phone.)
+// Candidate pages: phone-first. Opened by a private link, then a code
+// sent to the candidate's email (see requireCandidate in src/lib/auth.ts).
 export default function CandidateLayout({ children }: LayoutProps<"/c">) {
   return (
     <div className="min-h-screen bg-canvas">

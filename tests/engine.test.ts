@@ -28,12 +28,12 @@ describe("simulated employment provider", () => {
         { ...job("B", "2021-07", "2024-03"), overlapping: false },
         { ...job("C", "2023-12", null), overlapping: true },
       ],
-      educations: [],
+      educations: [], documents: [], address: null,
     });
     expect(r).toEqual({ status: "clarification", summary: "2 of 3 employers confirmed" });
   });
 
   it("can't verify with no employment declared", () => {
-    expect(simulatedProviders.employment.run({ employments: [], educations: [] }).status).toBe("unable");
+    expect(simulatedProviders.employment.run({ employments: [], educations: [], documents: [], address: null }).status).toBe("unable");
   });
 });

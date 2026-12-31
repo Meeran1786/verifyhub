@@ -1,28 +1,38 @@
 import "server-only";
-import { db, tx } from "./db";
+import { tx } from "./db";
+import { all, audit, exec, moveCredits, now, one } from "./sql";
 import { token } from "./password";
 import {
-  CHECK_LABEL, PACKAGES, initials,
-  type CaseStatus, type CheckStatus, type CheckType, type Decision,
+  CHECK_LABEL, PACKAGES,
+  type CaseStatus, type CheckStatus, type CheckType, type Decision, type DocKind, type Role,
 } from "./domain";
-import { currentMonth, detectOverlaps, simulatedProviders, type EmploymentInput } from "./engine";
+import { caseStatusFor, currentMonth, detectOverlaps, type EmploymentInput, type ProviderInput } from "./engine";
+import { providerFor } from "./providers";
+import type { Stored } from "./storage";
 
 // ---------- types ----------
 
-export type User = { id: number; org_id: number; name: string; email: string; org_name: string; credits: number };
+export type User = {
+  id: number; org_id: number; name: string; email: string; role: Role;
+  org_name: string; org_kind: "employer" | "platform"; credits: number;
+};
 
 export type CaseRow = {
   id: number; code: string; org_id: number; candidate_id: number; created_by: number;
   role: string; package: string; checks: string; purpose: string; retention_days: number;
   consent_token: string; status: CaseStatus; consent_at: string | null; declined_at: string | null;
   decision: Decision | null; decision_note: string | null; decided_at: string | null; created_at: string;
+  job_id: number | null; batch_id: number | null; address_line: string | null; address_pin: string | null;
+  withdrawn_at: string | null; purged_at: string | null;
 };
 
 export type Candidate = {
   id: number; name: string; email: string; phone: string | null; headline: string | null; city: string | null;
   years_exp: number | null; skills: string | null; notice_days: number | null; availability: string | null;
   pool_visible: number; passport_token: string; verified_checks: string; verified_at: string | null;
+  source: string; created_at: string | null;
 };
+export type Doc = { id: number; case_id: number; kind: DocKind; filename: string; mime: string; size: number; sha256: string; storage_key: string; uploaded_at: string };
 
 export type Check = { id: number; case_id: number; type: CheckType; status: CheckStatus; summary: string | null; updated_at: string };
 export type Employment = { id: number; case_id: number; employer: string; title: string; start_month: string; end_month: string | null; status: string };
@@ -34,33 +44,18 @@ export type CaseException = {
 };
 export type AuditEntry = { id: number; case_id: number; at: string; actor: string; text: string };
 
-const now = () => new Date().toISOString();
-// node:sqlite returns null-prototype rows; copy them into plain objects so
-// they can be passed to client components.
-const all = <T>(sql: string, ...a: (string | number | null)[]) =>
-  db().prepare(sql).all(...a).map((r) => ({ ...r })) as T[];
-const one = <T>(sql: string, ...a: (string | number | null)[]) => {
-  const r = db().prepare(sql).get(...a);
-  return (r ? { ...r } : undefined) as T | undefined;
-};
-const exec = (sql: string, ...a: (string | number | null)[]) => db().prepare(sql).run(...a);
-
-function audit(caseId: number, actor: string, text: string) {
-  exec("INSERT INTO audit (case_id, at, actor, text) VALUES (?, ?, ?, ?)", caseId, now(), actor, text);
-}
-
 // ---------- users ----------
 
-const USER_SQL = `SELECT u.id, u.org_id, u.name, u.email, o.name AS org_name, o.credits
+const USER_SQL = `SELECT u.id, u.org_id, u.name, u.email, u.role, o.name AS org_name, o.kind AS org_kind, o.credits
                   FROM users u JOIN orgs o ON o.id = u.org_id`;
 
 export function getUser(id: number): User | undefined {
-  return one<User>(`${USER_SQL} WHERE u.id = ?`, id);
+  return one<User>(`${USER_SQL} WHERE u.id = ? AND u.password_hash != '!'`, id);
 }
 
 export function getUserForLogin(email: string): (User & { password_hash: string }) | undefined {
-  return one(`SELECT u.id, u.org_id, u.name, u.email, u.password_hash, o.name AS org_name, o.credits
-              FROM users u JOIN orgs o ON o.id = u.org_id WHERE lower(u.email) = lower(?)`, email);
+  return one(`SELECT u.id, u.org_id, u.name, u.email, u.role, u.password_hash, o.name AS org_name, o.kind AS org_kind, o.credits
+              FROM users u JOIN orgs o ON o.id = u.org_id WHERE lower(u.email) = lower(?) AND o.kind = 'employer'`, email);
 }
 
 // ---------- employer: cases ----------
@@ -81,7 +76,7 @@ export function listCases(orgId: number): CaseListItem[] {
 
 export type CaseDetail = {
   case: CaseRow; candidate: Candidate; checks: Check[]; employments: Employment[];
-  educations: Education[]; exceptions: CaseException[]; audit: AuditEntry[]; requester: string;
+  educations: Education[]; exceptions: CaseException[]; audit: AuditEntry[]; requester: string; documents: Doc[];
 };
 
 function loadCase(c: CaseRow): CaseDetail {
@@ -94,6 +89,7 @@ function loadCase(c: CaseRow): CaseDetail {
     exceptions: all<CaseException>("SELECT * FROM exceptions WHERE case_id = ? ORDER BY id", c.id),
     audit: all<AuditEntry>("SELECT * FROM audit WHERE case_id = ? ORDER BY at DESC, id DESC", c.id),
     requester: one<{ name: string }>("SELECT name FROM users WHERE id = ?", c.created_by)?.name ?? "",
+    documents: all<Doc>("SELECT * FROM documents WHERE case_id = ? ORDER BY id", c.id),
   };
 }
 
@@ -119,20 +115,24 @@ export class InsufficientCredits extends Error {}
 
 export function createCase(
   user: User,
-  input: { name: string; email: string; phone: string | null; role: string; packageId: string; purpose: string; retentionDays: number },
+  input: {
+    name: string; email: string; phone: string | null; role: string; packageId: string; purpose: string; retentionDays: number;
+    jobId?: number | null; batchId?: number | null; source?: "employer" | "self" | "bulk";
+  },
 ): CaseRow {
   const pkg = PACKAGES.find((p) => p.id === input.packageId);
   if (!pkg) throw new Error("Unknown package");
   return tx(() => {
-    const org = one<{ credits: number }>("SELECT credits FROM orgs WHERE id = ?", user.org_id)!;
-    if (org.credits < pkg.credits) throw new InsufficientCredits("Not enough credits");
-    exec("UPDATE orgs SET credits = credits - ? WHERE id = ?", pkg.credits, user.org_id);
+    const org = one<{ credits: number; kind: string }>("SELECT credits, kind FROM orgs WHERE id = ?", user.org_id)!;
+    // Self-verifications sit with the platform org and don't use credits.
+    const charge = org.kind === "platform" ? 0 : pkg.credits;
+    if (org.credits < charge) throw new InsufficientCredits("Not enough credits");
 
     let cand = one<Candidate>("SELECT * FROM candidates WHERE lower(email) = lower(?)", input.email);
     if (!cand) {
       const id = Number(
-        exec("INSERT INTO candidates (name, email, phone, passport_token) VALUES (?, ?, ?, ?)",
-          input.name, input.email, input.phone, token()).lastInsertRowid,
+        exec("INSERT INTO candidates (name, email, phone, passport_token, source, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          input.name, input.email, input.phone, token(), input.source ?? "employer", now()).lastInsertRowid,
       );
       cand = one<Candidate>("SELECT * FROM candidates WHERE id = ?", id)!;
     }
@@ -142,12 +142,13 @@ export function createCase(
     const at = now();
     const caseId = Number(
       exec(
-        `INSERT INTO cases (code, org_id, candidate_id, created_by, role, package, checks, purpose, retention_days, consent_token, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_consent', ?)`,
+        `INSERT INTO cases (code, org_id, candidate_id, created_by, role, package, checks, purpose, retention_days, consent_token, status, created_at, job_id, batch_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_consent', ?, ?, ?)`,
         code, user.org_id, cand.id, user.id, input.role, pkg.name, JSON.stringify(pkg.checks),
-        input.purpose, input.retentionDays, token(), at,
+        input.purpose, input.retentionDays, token(), at, input.jobId ?? null, input.batchId ?? null,
       ).lastInsertRowid,
     );
+    if (charge > 0) moveCredits(user.org_id, -charge, `Verification ${code} (${pkg.name})`, code);
     for (const t of pkg.checks) {
       exec("INSERT INTO checks (case_id, type, status, summary, updated_at) VALUES (?, ?, 'pending', '', ?)", caseId, t, at);
     }
@@ -183,6 +184,7 @@ export function resolveException(user: User, code: string, exceptionId: number) 
   tx(() => {
     exec("UPDATE exceptions SET status = 'resolved' WHERE id = ?", ex.id);
     audit(d.case.id, user.name, `Exception marked reviewed by ${user.name}`);
+    // Once HR has reviewed every exception, the case is ready for a decision.
     const open = one<{ n: number }>("SELECT COUNT(*) AS n FROM exceptions WHERE case_id = ? AND status != 'resolved'", d.case.id)!.n;
     if (open === 0 && d.case.status === "needs_review") exec("UPDATE cases SET status = 'ready' WHERE id = ?", d.case.id);
   });
@@ -234,21 +236,27 @@ export function withdrawConsent(t: string) {
   if (!d) throw new Error("Not found");
   if (["declined", "withdrawn", "closed", "awaiting_consent"].includes(d.case.status)) return;
   tx(() => {
-    exec("UPDATE cases SET status = 'withdrawn' WHERE id = ?", d.case.id);
+    exec("UPDATE cases SET status = 'withdrawn', withdrawn_at = ? WHERE id = ?", now(), d.case.id);
     exec("UPDATE checks SET status = 'unable', summary = 'Consent withdrawn', updated_at = ? WHERE case_id = ? AND status IN ('pending','in_progress')", now(), d.case.id);
     audit(d.case.id, "Candidate", "Candidate withdrew consent");
   });
 }
 
 /**
- * Candidate submits their declared history. Checks then run through the
- * providers (simulated in this release) and any date overlaps become
- * exceptions for the candidate to explain.
+ * Candidate submits their declared history, uploads and address. Checks then
+ * run through the providers (simulated unless a vendor is connected) and any
+ * date overlaps become exceptions for the candidate to explain.
+ * Returns what a webhook provider needs, so the caller can dispatch after commit.
  */
 export function submitDetails(
   t: string,
-  input: { employments: EmploymentInput[]; education: { degree: string; institution: string; year: number | null } | null },
-) {
+  input: {
+    employments: EmploymentInput[];
+    education: { degree: string; institution: string; year: number | null } | null;
+    address: { line: string; pin: string } | null;
+    uploads: { kind: DocKind; file: Stored }[];
+  },
+): { code: string; requested: CheckType[]; providerInput: ProviderInput; documentIds: { id: number; kind: DocKind }[] } {
   const d = getCaseByToken(t);
   if (!d) throw new Error("Not found");
   if (d.case.status !== "collecting") throw new Error("Details already submitted");
@@ -256,6 +264,13 @@ export function submitDetails(
   const jobs = [...input.employments].sort((a, b) => a.start_month.localeCompare(b.start_month));
   const overlaps = requested.includes("employment") ? detectOverlaps(jobs, currentMonth()) : [];
   const flagged = new Set(overlaps.map((o) => o.b)); // the later-starting job of each pair
+
+  const providerInput: ProviderInput = {
+    employments: jobs.map((j, i) => ({ ...j, overlapping: flagged.has(i) })),
+    educations: input.education ? [input.education] : [],
+    documents: input.uploads.map((u) => u.kind),
+    address: input.address,
+  };
 
   tx(() => {
     const at = now();
@@ -267,17 +282,21 @@ export function submitDetails(
       exec("INSERT INTO educations (case_id, degree, institution, year, status) VALUES (?, ?, ?, ?, 'verified')",
         d.case.id, input.education.degree, input.education.institution, input.education.year);
     }
-    audit(d.case.id, "Candidate", "Candidate submitted employment and education details");
+    if (input.address) {
+      exec("UPDATE cases SET address_line = ?, address_pin = ? WHERE id = ?", input.address.line, input.address.pin, d.case.id);
+    }
+    for (const u of input.uploads) {
+      exec("INSERT INTO documents (case_id, kind, filename, mime, size, sha256, storage_key, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        d.case.id, u.kind, u.file.filename, u.file.mime, u.file.size, u.file.sha256, u.file.key, at);
+    }
+    audit(d.case.id, "Candidate",
+      `Candidate submitted their details${input.uploads.length ? ` and ${input.uploads.length} ${input.uploads.length === 1 ? "document" : "documents"}` : ""}`);
 
-    const providerInput = {
-      employments: jobs.map((j, i) => ({ ...j, overlapping: flagged.has(i) })),
-      educations: input.education ? [input.education] : [],
-    };
     for (const type of requested) {
-      const p = simulatedProviders[type];
+      const p = providerFor(type);
       const r = p.run(providerInput);
       exec("UPDATE checks SET status = ?, summary = ?, updated_at = ? WHERE case_id = ? AND type = ?", r.status, r.summary, at, d.case.id, type);
-      audit(d.case.id, "System", `${CHECK_LABEL[type]} check returned "${r.status}" (${p.name})`);
+      audit(d.case.id, "System", `${CHECK_LABEL[type]} check ${r.status === "in_progress" ? "sent to" : `returned "${r.status}" from`} ${p.name}`);
     }
     for (const o of overlaps) {
       const a = jobs[o.a], b = jobs[o.b];
@@ -289,17 +308,44 @@ export function submitDetails(
       );
       audit(d.case.id, "System", `Date overlap flagged: ${a.employer} and ${b.employer} (${o.months} months)`);
     }
-    const anyIssue = overlaps.length > 0 ||
-      (one<{ n: number }>("SELECT COUNT(*) AS n FROM checks WHERE case_id = ? AND status != 'verified'", d.case.id)!.n > 0);
-    exec("UPDATE cases SET status = ? WHERE id = ?", anyIssue ? "needs_review" : "ready", d.case.id);
-
-    // Update the candidate's reusable passport with what was verified.
-    const verified = all<{ type: string }>("SELECT type FROM checks WHERE case_id = ? AND status = 'verified'", d.case.id).map((r) => r.type);
-    const prev = JSON.parse(d.candidate.verified_checks) as string[];
-    exec("UPDATE candidates SET verified_checks = ?, verified_at = ? WHERE id = ?",
-      JSON.stringify([...new Set([...prev, ...verified])]), at, d.candidate.id);
+    refreshCaseStatus(d.case.id);
     exec("INSERT INTO profile_views (candidate_id, org_id, level, at) VALUES (?, ?, 'full', ?)", d.candidate.id, d.case.org_id, at);
   });
+  const documentIds = all<{ id: number; kind: DocKind }>("SELECT id, kind FROM documents WHERE case_id = ?", d.case.id);
+  return { code: d.case.code, requested, providerInput, documentIds };
+}
+
+/**
+ * Sets the case status from its checks and exceptions, and copies verified
+ * checks onto the candidate's passport. Call inside a transaction.
+ */
+function refreshCaseStatus(caseId: number) {
+  const c = one<CaseRow>("SELECT * FROM cases WHERE id = ?", caseId)!;
+  if (!["collecting", "in_progress", "needs_review", "ready"].includes(c.status)) return;
+  const statuses = all<{ status: string }>("SELECT status FROM checks WHERE case_id = ?", caseId).map((r) => r.status);
+  const open = one<{ n: number }>("SELECT COUNT(*) AS n FROM exceptions WHERE case_id = ? AND status != 'resolved'", caseId)!.n;
+  exec("UPDATE cases SET status = ? WHERE id = ?", caseStatusFor(statuses, open), caseId);
+
+  const verified = all<{ type: string }>("SELECT type FROM checks WHERE case_id = ? AND status = 'verified'", caseId).map((r) => r.type);
+  if (verified.length === 0) return;
+  const cand = one<{ verified_checks: string }>("SELECT verified_checks FROM candidates WHERE id = ?", c.candidate_id)!;
+  const prev = JSON.parse(cand.verified_checks) as string[];
+  exec("UPDATE candidates SET verified_checks = ?, verified_at = ? WHERE id = ?",
+    JSON.stringify([...new Set([...prev, ...verified])]), now(), c.candidate_id);
+}
+
+/** A real provider reporting a result for one check (see src/lib/providers.ts). */
+export function applyProviderResult(code: string, type: CheckType, status: "verified" | "clarification" | "unable", summary: string): boolean {
+  const c = one<CaseRow>("SELECT * FROM cases WHERE code = ?", code);
+  if (!c) return false;
+  const chk = one<Check>("SELECT * FROM checks WHERE case_id = ? AND type = ?", c.id, type);
+  if (!chk || chk.status !== "in_progress") return false;
+  tx(() => {
+    exec("UPDATE checks SET status = ?, summary = ?, updated_at = ? WHERE id = ?", status, summary.slice(0, 200), now(), chk.id);
+    audit(c.id, "System", `${CHECK_LABEL[type]} check returned "${status}" from external provider`);
+    refreshCaseStatus(c.id);
+  });
+  return true;
 }
 
 export function respondToException(t: string, exceptionId: number, text: string) {
@@ -344,12 +390,12 @@ export type PoolFilters = { q: string; city: string; minYears: number; maxYears:
 
 export type PoolCard = {
   id: number; label: string; title: string; meta: string; badges: string[]; avail: string;
-  shortlisted: boolean; requested: boolean;
+  shortlisted: boolean; requested: boolean; requestStatus: string | null;
 };
 
 export function searchPool(orgId: number, f: PoolFilters): PoolCard[] {
-  const rows = all<Candidate>("SELECT * FROM candidates WHERE pool_visible = 1 AND verified_at IS NOT NULL ORDER BY verified_at DESC");
-  const mine = all<{ candidate_id: number; kind: string }>("SELECT candidate_id, kind FROM pool_requests WHERE org_id = ?", orgId);
+  const rows = all<Candidate>("SELECT * FROM candidates WHERE pool_visible = 1 AND verified_at IS NOT NULL AND headline IS NOT NULL ORDER BY verified_at DESC");
+  const mine = all<{ candidate_id: number; kind: string; status: string }>("SELECT candidate_id, kind, status FROM pool_requests WHERE org_id = ?", orgId);
   const q = f.q.trim().toLowerCase();
   return rows
     .filter((c) => {
@@ -362,40 +408,17 @@ export function searchPool(orgId: number, f: PoolFilters): PoolCard[] {
       if (f.maxNotice !== null && (c.notice_days ?? 999) > f.maxNotice) return false;
       return true;
     })
-    .map((c, i) => ({
+    .map((c) => ({
       id: c.id,
-      label: `C${i + 1}`,
+      label: `C${c.id}`,
       title: `${c.headline} · ${c.years_exp} yrs`,
       meta: `${c.skills} · ${c.city} · ${c.notice_days === 0 ? "Immediate" : `Notice ${c.notice_days} days`}`,
       badges: (JSON.parse(c.verified_checks) as CheckType[]).filter((k) => k !== "documents").map((k) => CHECK_LABEL[k]),
       avail: c.availability === "active" ? "Actively looking" : "Open to offers",
       shortlisted: mine.some((m) => m.candidate_id === c.id && m.kind === "shortlist"),
       requested: mine.some((m) => m.candidate_id === c.id && m.kind === "request"),
+      requestStatus: mine.find((m) => m.candidate_id === c.id && m.kind === "request")?.status ?? null,
     }));
-}
-
-export function addPoolRequest(user: User, candidateId: number, kind: "shortlist" | "request") {
-  const c = one<Candidate>("SELECT * FROM candidates WHERE id = ? AND pool_visible = 1", candidateId);
-  if (!c) throw new Error("Not found");
-  exec(
-    `INSERT INTO pool_requests (candidate_id, org_id, user_id, kind, status, at) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (candidate_id, org_id, kind) DO NOTHING`,
-    candidateId, user.org_id, user.id, kind, kind === "shortlist" ? "saved" : "pending", now(),
-  );
-  if (kind === "request") {
-    exec("INSERT INTO profile_views (candidate_id, org_id, level, at) VALUES (?, ?, 'summary', ?)", candidateId, user.org_id, now());
-  }
-}
-
-export { initials };
-
-export function listPoolRequests(orgId: number) {
-  return all<{ id: number; kind: string; status: string; at: string; headline: string; years_exp: number; city: string; user_name: string }>(
-    `SELECT r.id, r.kind, r.status, r.at, c.headline, c.years_exp, c.city, u.name AS user_name
-     FROM pool_requests r JOIN candidates c ON c.id = r.candidate_id JOIN users u ON u.id = r.user_id
-     WHERE r.org_id = ? ORDER BY r.at DESC`,
-    orgId,
-  );
 }
 
 export function checkStats(orgId: number) {
@@ -408,4 +431,28 @@ export function checkStats(orgId: number) {
 
 export function orgUsers(orgId: number) {
   return all<{ id: number; name: string; email: string }>("SELECT id, name, email FROM users WHERE org_id = ? ORDER BY name", orgId);
+}
+
+export function logAudit(caseId: number, actor: string, text: string) {
+  audit(caseId, actor, text);
+}
+
+/** Email of the HR user who opened the case (none for self-verifications). */
+export function caseRequesterEmail(caseId: number): string | null {
+  const r = one<{ email: string; kind: string }>(
+    "SELECT u.email, o.kind FROM cases c JOIN users u ON u.id = c.created_by JOIN orgs o ON o.id = c.org_id WHERE c.id = ?", caseId,
+  );
+  return r && r.kind === "employer" ? r.email : null;
+}
+
+export function getDocument(id: number) {
+  return one<Doc & { org_id: number; candidate_id: number }>(
+    "SELECT d.*, c.org_id, c.candidate_id FROM documents d JOIN cases c ON c.id = d.case_id WHERE d.id = ?", id,
+  );
+}
+
+export function getCaseForCode(code: string) {
+  return one<CaseRow & { candidate_name: string }>(
+    "SELECT c.*, k.name AS candidate_name FROM cases c JOIN candidates k ON k.id = c.candidate_id WHERE c.code = ?", code,
+  );
 }

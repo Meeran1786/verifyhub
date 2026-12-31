@@ -2,19 +2,30 @@ import { requireUser } from "@/lib/auth";
 import { checkStats, orgStats } from "@/lib/repo";
 import { CHECK_LABEL, CHECK_TYPES } from "@/lib/domain";
 import { Card } from "@/components/ui";
+import { hiringStats } from "@/lib/market";
 
 export default async function ReportsPage() {
   const user = await requireUser();
   const s = orgStats(user.org_id);
   const rows = checkStats(user.org_id);
+  const h = hiringStats(user.org_id);
   const count = (t: string, st: string) => rows.find((r) => r.type === t && r.status === st)?.n ?? 0;
   return (
     <div className="mx-auto max-w-4xl space-y-5">
       <h1 className="text-2xl font-bold">Reports</h1>
-      <Card>
-        <p className="text-sm text-muted">Total verification requests</p>
-        <p className="text-3xl font-bold">{s.total}</p>
-      </Card>
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+        {[
+          ["Verification requests", s.total],
+          ["Profile requests sent", h.requests],
+          ["Accepted by candidates", h.accepted],
+          ["Hires from VerifyHire", h.hires],
+        ].map(([l, v]) => (
+          <Card key={l}>
+            <p className="text-sm text-muted">{l}</p>
+            <p className="text-3xl font-bold">{v}</p>
+          </Card>
+        ))}
+      </div>
       <Card className="overflow-x-auto p-0">
         <table className="w-full text-left text-sm">
           <caption className="px-5 pt-5 text-left font-semibold">Checks by result</caption>
